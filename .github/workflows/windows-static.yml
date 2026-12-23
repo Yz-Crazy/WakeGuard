@@ -10,18 +10,28 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 150
     env:
       QT_VERSION: '6.8.3'
       QT_SHA256: 992bf7766e214a341ef793eb3665fb784787d2fd666955f5f507f4c6f1f770dd
       QT_ROOT: C:\qt-static
-      VS_SHELL: C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\Launch-VsDevShell.ps1
 
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+
+      - name: Locate Visual Studio with x64 C++ tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 with x64 C++ tools was not found' }
+          $devShell = Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1'
+          if (!(Test-Path -LiteralPath $devShell -PathType Leaf)) { throw "Missing developer shell: $devShell" }
+          Write-Host "Using $devShell"
+          "VS_SHELL=$devShell" >> $env:GITHUB_ENV
 
       - name: Restore static Qt
         id: qt
