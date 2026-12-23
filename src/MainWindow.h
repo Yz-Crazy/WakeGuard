@@ -35,9 +35,6 @@ private slots:
     // 启动监控 / Start monitoring.
     void startMonitoring();
 
-    // 停止监控 / Stop monitoring.
-    void stopMonitoring();
-
     // 安全退出应用 / Quit the application without minimizing to tray.
     void quitApplication();
 
@@ -80,9 +77,7 @@ private:
     // 从界面读取当前配置快照 / Build a settings snapshot from the current UI state.
     AppSettings buildSettingsFromUi() const;
 
-    // 判断界面是否存在未保存修改 / Check whether the UI contains unsaved changes.
-    bool hasPendingSettingsChanges() const;
-
+    bool m_loadingSettings = false;
     AppController m_controller;
 
     QLabel *m_statusValueLabel;

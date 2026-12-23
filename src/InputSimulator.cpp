@@ -1,66 +1,42 @@
 #include "InputSimulator.h"
 
-#include <QtGlobal>
-
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <initializer_list>
 #endif
 
-// 构造输入模拟器 / Construct the input simulator.
-InputSimulator::InputSimulator(QObject *parent)
-    : QObject(parent) {
-}
-
-// 模拟鼠标位移 / Simulate mouse movement.
-bool InputSimulator::simulateMouseMove(int dx, int dy) const {
+bool InputSimulator::send(const InputBatch &batch, quint32 tick) {
 #ifdef Q_OS_WIN
-    INPUT input;
-    ZeroMemory(&input, sizeof(INPUT));
-    input.type = INPUT_MOUSE;
-    input.mi.dx = dx;
-    input.mi.dy = dy;
-    input.mi.dwFlags = MOUSEEVENTF_MOVE;
-
-    return SendInput(1, &input, sizeof(INPUT)) == 1;
+    // Send the outbound/return pair, wheel and key down/up as one ordered batch.
+    INPUT events[5]{};
+    UINT count = 0;
+    if (batch.dx || batch.dy) {
+        for (int sign : {1, -1}) {
+            auto &event = events[count++];
+            event.type = INPUT_MOUSE;
+            event.mi = {sign * batch.dx, sign * batch.dy, 0, MOUSEEVENTF_MOVE, tick, 0};
+        }
+    }
+    if (batch.wheel) {
+        auto &event = events[count++];
+        event.type = INPUT_MOUSE;
+        event.mi = {0, 0, DWORD(batch.wheel), MOUSEEVENTF_WHEEL, tick, 0};
+    }
+    if (batch.key) {
+        for (DWORD flags : {DWORD(0), DWORD(KEYEVENTF_KEYUP)}) {
+            auto &event = events[count++];
+            event.type = INPUT_KEYBOARD;
+            event.ki = {WORD(batch.key), 0, flags, tick, 0};
+        }
+    }
+    if (!count) return false;
+    const UINT sent = SendInput(count, events, sizeof(INPUT));
+    if (batch.key && sent == count - 1)
+        SendInput(1, &events[count - 1], sizeof(INPUT));
+    return sent == count;
 #else
-    Q_UNUSED(dx)
-    Q_UNUSED(dy)
-    return false;
-#endif
-}
-
-// 模拟鼠标滚轮动作 / Simulate mouse wheel action.
-bool InputSimulator::simulateMouseWheel(int delta) const {
-#ifdef Q_OS_WIN
-    INPUT input;
-    ZeroMemory(&input, sizeof(INPUT));
-    input.type = INPUT_MOUSE;
-    input.mi.dwFlags = MOUSEEVENTF_WHEEL;
-    input.mi.mouseData = static_cast<DWORD>(delta);
-
-    return SendInput(1, &input, sizeof(INPUT)) == 1;
-#else
-    Q_UNUSED(delta)
-    return false;
-#endif
-}
-
-// 模拟按键按下和释放 / Simulate key down and key up.
-bool InputSimulator::simulateKeyPress(int virtualKey) const {
-#ifdef Q_OS_WIN
-    INPUT inputs[2];
-    ZeroMemory(inputs, sizeof(inputs));
-
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = static_cast<WORD>(virtualKey);
-
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = static_cast<WORD>(virtualKey);
-    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-
-    return SendInput(2, inputs, sizeof(INPUT)) == 2;
-#else
-    Q_UNUSED(virtualKey)
+    Q_UNUSED(batch)
+    Q_UNUSED(tick)
     return false;
 #endif
 }

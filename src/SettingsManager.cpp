@@ -1,60 +1,68 @@
 #include "SettingsManager.h"
 
 #include <QSettings>
+#include <type_traits>
 
-// 构造设置管理器 / Construct the settings manager.
-SettingsManager::SettingsManager(QObject *parent)
-    : QObject(parent) {
+namespace {
+template<class Settings, class Visit>
+void visitFields(Settings &s, Visit visit) {
+    visit("general/enabled", s.enabled, 0, 1);
+    visit("general/minimizeToTray", s.minimizeToTray, 0, 1);
+    visit("general/idleThresholdSeconds", s.idleThresholdSeconds, 5, 86400);
+    visit("general/actionIntervalSeconds", s.actionIntervalSeconds, 1, 86400);
+    visit("general/keepAwakeMode", s.keepAwakeMode, 0, int(KeepAwakeMode::Combined));
+    visit("mouse/moveMode", s.mouseMoveMode, 0, int(MouseMoveMode::Restore));
+    visit("mouse/movePixels", s.mouseMovePixels, 1, 20);
+    visit("wheel/mode", s.mouseWheelMode, 0, int(MouseWheelMode::Alternate));
+    visit("wheel/delta", s.mouseWheelDelta, 120, 960);
+    visit("keyboard/virtualKey", s.keyboardVirtualKey, 0x7C, 0x87);
+    visit("combined/useMouseMove", s.combinedUseMouseMove, 0, 1);
+    visit("combined/useMouseWheel", s.combinedUseMouseWheel, 0, 1);
+    visit("combined/useKeyboard", s.combinedUseKeyboard, 0, 1);
+}
 }
 
-// 从持久化存储加载设置 / Load settings from persistent storage.
-AppSettings SettingsManager::load() const {
-    AppSettings appSettings;
-    QSettings *settings = createSettings();
-
-    appSettings.enabled = settings->value("general/enabled", appSettings.enabled).toBool();
-    appSettings.autoStart = settings->value("general/autoStart", appSettings.autoStart).toBool();
-    appSettings.minimizeToTray = settings->value("general/minimizeToTray", appSettings.minimizeToTray).toBool();
-    appSettings.idleThresholdSeconds = settings->value("general/idleThresholdSeconds", appSettings.idleThresholdSeconds).toInt();
-    appSettings.actionIntervalSeconds = settings->value("general/actionIntervalSeconds", appSettings.actionIntervalSeconds).toInt();
-    appSettings.keepAwakeMode = static_cast<KeepAwakeMode>(settings->value("general/keepAwakeMode", static_cast<int>(appSettings.keepAwakeMode)).toInt());
-    appSettings.mouseMoveMode = static_cast<MouseMoveMode>(settings->value("mouse/moveMode", static_cast<int>(appSettings.mouseMoveMode)).toInt());
-    appSettings.mouseMovePixels = settings->value("mouse/movePixels", appSettings.mouseMovePixels).toInt();
-    appSettings.mouseWheelMode = static_cast<MouseWheelMode>(settings->value("wheel/mode", static_cast<int>(appSettings.mouseWheelMode)).toInt());
-    appSettings.mouseWheelDelta = settings->value("wheel/delta", appSettings.mouseWheelDelta).toInt();
-    appSettings.keyboardVirtualKey = settings->value("keyboard/virtualKey", appSettings.keyboardVirtualKey).toInt();
-    appSettings.combinedUseMouseMove = settings->value("combined/useMouseMove", appSettings.combinedUseMouseMove).toBool();
-    appSettings.combinedUseMouseWheel = settings->value("combined/useMouseWheel", appSettings.combinedUseMouseWheel).toBool();
-    appSettings.combinedUseKeyboard = settings->value("combined/useKeyboard", appSettings.combinedUseKeyboard).toBool();
-
-    delete settings;
-    return appSettings;
+AppSettings SettingsManager::loadFrom(const QSettings &store) {
+    AppSettings s;
+    bool valid = true;
+    visitFields(s, [&](const char *key, auto &field, int low, int high) {
+        if (!store.contains(key)) return;
+        using T = std::decay_t<decltype(field)>;
+        const QString text = store.value(key).toString();
+        if constexpr (std::is_same_v<T, bool>) {
+            if (text == "true" || text == "false") {
+                field = text == "true";
+                return;
+            }
+        }
+        bool ok;
+        const int value = text.toInt(&ok);
+        if (ok && value >= low && value <= high)
+            field = static_cast<T>(value);
+        else
+            valid = false;
+    });
+    if (!valid || !s.hasAction()) s.enabled = false;
+    return s;
 }
 
-// 将设置写回持久化存储 / Save settings back to persistent storage.
-void SettingsManager::save(const AppSettings &appSettings) {
-    QSettings *settings = createSettings();
-
-    settings->setValue("general/enabled", appSettings.enabled);
-    settings->setValue("general/autoStart", appSettings.autoStart);
-    settings->setValue("general/minimizeToTray", appSettings.minimizeToTray);
-    settings->setValue("general/idleThresholdSeconds", appSettings.idleThresholdSeconds);
-    settings->setValue("general/actionIntervalSeconds", appSettings.actionIntervalSeconds);
-    settings->setValue("general/keepAwakeMode", static_cast<int>(appSettings.keepAwakeMode));
-    settings->setValue("mouse/moveMode", static_cast<int>(appSettings.mouseMoveMode));
-    settings->setValue("mouse/movePixels", appSettings.mouseMovePixels);
-    settings->setValue("wheel/mode", static_cast<int>(appSettings.mouseWheelMode));
-    settings->setValue("wheel/delta", appSettings.mouseWheelDelta);
-    settings->setValue("keyboard/virtualKey", appSettings.keyboardVirtualKey);
-    settings->setValue("combined/useMouseMove", appSettings.combinedUseMouseMove);
-    settings->setValue("combined/useMouseWheel", appSettings.combinedUseMouseWheel);
-    settings->setValue("combined/useKeyboard", appSettings.combinedUseKeyboard);
-
-    settings->sync();
-    delete settings;
+bool SettingsManager::saveTo(QSettings &store, const AppSettings &s) {
+    visitFields(s, [&](const char *key, auto field, int, int) {
+        if constexpr (std::is_enum_v<decltype(field)>)
+            store.setValue(key, int(field));
+        else
+            store.setValue(key, field);
+    });
+    store.sync();
+    return store.status() == QSettings::NoError;
 }
 
-// 创建 QSettings 实例 / Create a QSettings instance.
-QSettings *SettingsManager::createSettings() const {
-    return new QSettings("WakeGuard", "WakeGuard");
+AppSettings SettingsManager::load() {
+    QSettings store;
+    return loadFrom(store);
+}
+
+bool SettingsManager::save(const AppSettings &settings) {
+    QSettings store;
+    return saveTo(store, settings);
 }

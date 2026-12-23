@@ -1,154 +1,138 @@
 #include "AppController.h"
 
-#include <QCoreApplication>
-
-// 构造主控制器并连接各模块 / Construct the main controller and connect all modules.
-AppController::AppController(QObject *parent)
-    : QObject(parent),
-      m_state(ControllerState::Stopped) {
-    connect(&m_idleMonitor, SIGNAL(idleTimeChanged(qint64)), this, SIGNAL(idleTimeChanged(qint64)));
-    connect(&m_idleMonitor, SIGNAL(idleTimeChanged(qint64)), this, SLOT(onIdleTimeChanged(qint64)));
-    connect(&m_idleMonitor, SIGNAL(userBecameActive()), this, SLOT(onUserBecameActive()));
+AppController::AppController(QObject *parent) : QObject(parent) {
+    m_timer.setInterval(1000);
+    m_timer.setTimerType(Qt::PreciseTimer);
+    connect(&m_timer, &QTimer::timeout, this, &AppController::poll);
 }
 
-// 初始化设置和运行状态 / Initialize settings and runtime state.
+AppController::~AppController() {
+    release();
+}
+
 void AppController::initialize() {
-    m_settings = m_settingsManager.load();
-    m_settings.autoStart = m_startupManager.isEnabled();
-    m_keepAwakeEngine.applySettings(m_settings);
-    emit settingsChanged(m_settings);
-    setState(m_settings.enabled ? ControllerState::Monitoring : ControllerState::Stopped);
-
-    if (m_settings.enabled && isKeepAwakeSupported()) {
-        m_idleMonitor.start();
-    }
+    m_settings = SettingsManager::load();
+    m_settings.autoStart = StartupManager::isEnabled();
+    if (!isKeepAwakeSupported()) m_settings.enabled = false;
+    publishSettings();
 }
 
-// 返回当前设置 / Return current settings.
-AppSettings AppController::settings() const {
-    return m_settings;
+void AppController::updateSettings(AppSettings settings) {
+    if (m_state != ControllerState::Stopped) return;
+    settings.enabled = false;
+    commitSettings(settings);
 }
 
-// 更新设置、保存设置，并同步到各模块 / Update, persist, and synchronize settings across modules.
-void AppController::updateSettings(const AppSettings &settings) {
-    m_settings = settings;
-
-    // 先尝试同步开机启动状态，再根据实际结果回写 / Try to synchronize auto start first, then write back the actual result.
-    const bool autoStartApplied = m_startupManager.setEnabled(m_settings.autoStart,
-                                                              QCoreApplication::applicationFilePath());
-    if (!autoStartApplied) {
-        m_settings.autoStart = m_startupManager.isEnabled();
-    }
-
-    m_settingsManager.save(m_settings);
-    m_keepAwakeEngine.applySettings(m_settings);
-
-    emit settingsChanged(m_settings);
-
-    if (!m_settings.enabled) {
-        stop();
-    } else if (m_state == ControllerState::Stopped) {
-        start();
-    }
-}
-
-// 启动监控状态 / Start the monitoring state.
-void AppController::start() {
-    if (!isKeepAwakeSupported()) {
-        m_settings.enabled = false;
-        m_settingsManager.save(m_settings);
-        setState(ControllerState::Stopped);
-        emit settingsChanged(m_settings);
+void AppController::start(AppSettings settings) {
+    if (!isKeepAwakeSupported() || m_state != ControllerState::Stopped) return;
+    if (m_nativeHeld && !release()) {
+        emit errorOccurred(tr("无法释放上次防睡眠请求，请退出程序 / Could not release power request. Quit WakeGuard."));
         return;
     }
-
-    m_settings.enabled = true;
-    m_settingsManager.save(m_settings);
-    m_keepAwakeEngine.applySettings(m_settings);
-    m_idleMonitor.start();
-    setState(ControllerState::Monitoring);
-    emit settingsChanged(m_settings);
+    settings.enabled = true;
+    commitSettings(settings);
 }
 
-// 停止监控和接管动作 / Stop monitoring and keep-awake actions.
 void AppController::stop() {
-    m_keepAwakeEngine.stop();
-    m_idleMonitor.stop();
-    m_settings.enabled = false;
-    m_settingsManager.save(m_settings);
-    setState(ControllerState::Stopped);
+    if (m_state == ControllerState::Stopped) return;
+    m_timer.stop();
+    const bool released = release();
+    auto settings = m_settings;
+    settings.enabled = false;
+    commitSettings(settings);
+    emit idleTimeChanged(0);
+    if (!released)
+        emit errorOccurred(tr("未能释放防睡眠请求，请退出程序 / Could not release power request. Quit WakeGuard."));
+}
+
+void AppController::commitSettings(AppSettings settings) {
+    if (!settings.hasAction()) {
+        emit errorOccurred(tr("请至少选择一个动作 / Select at least one action"));
+        return;
+    }
+    const bool startupFailed = settings.autoStart != m_settings.autoStart
+                               && !StartupManager::setEnabled(settings.autoStart);
+    if (startupFailed) settings.autoStart = StartupManager::isEnabled();
+    m_settings = settings;
+    const bool saved = SettingsManager::save(m_settings);
+    publishSettings();
+    if (startupFailed) emit errorOccurred(tr("开机启动设置失败 / Could not update startup setting"));
+    if (!saved) emit errorOccurred(tr("设置未能保存 / Could not save settings"));
+}
+
+void AppController::publishSettings() {
+    if (m_settings.enabled) m_timer.start();
+    setState(m_settings.enabled ? ControllerState::Monitoring : ControllerState::Stopped);
     emit settingsChanged(m_settings);
 }
 
-// 获取当前状态文本 / Get the current state text.
-QString AppController::stateText() const {
-    return buildStateText(m_state);
+bool AppController::release() {
+    m_ownInput.reset();
+    m_nextAction = 0;
+    m_alternate = false;
+    if (m_nativeHeld) m_nativeHeld = !KeepAwakeEngine::setNative(false);
+    return !m_nativeHeld;
 }
 
-// 返回当前状态枚举 / Return current state enum.
-ControllerState AppController::state() const {
-    return m_state;
+void AppController::fail(const QString &message) {
+    stop();
+    emit errorOccurred(message);
 }
 
-// 返回当前平台是否支持实际防睡眠执行 / Return whether the current platform supports actual keep-awake execution.
-bool AppController::isKeepAwakeSupported() const {
-#ifdef Q_OS_WIN
-    return true;
-#else
-    return false;
-#endif
-}
-
-// 根据空闲时长决定是否接管 / Decide whether to take control based on idle time.
-void AppController::onIdleTimeChanged(qint64 milliseconds) {
-    if (!m_settings.enabled) {
+void AppController::poll() {
+    if (m_state == ControllerState::Stopped) return;
+    const auto sample = IdleMonitor::read();
+    if (!sample) {
+        fail(tr("读取空闲时间失败 / Could not read idle time"));
         return;
     }
+    // Match only our last successful batch. Even an input one tick later is user activity.
+    const bool own = m_ownInput && sample->lastInput == *m_ownInput;
+    const quint64 idle = own ? sample->now - m_lastUserInput : sample->idleMs();
+    if (!own) m_lastUserInput = sample->now - idle;
+    emit idleTimeChanged(qint64(idle));
 
-    if (milliseconds >= static_cast<qint64>(m_settings.idleThresholdSeconds) * 1000) {
-        if (!m_keepAwakeEngine.isRunning()) {
-            m_keepAwakeEngine.start();
-            setState(ControllerState::Controlling);
+    if (idle < quint64(m_settings.idleThresholdSeconds) * 1000) {
+        if (m_state == ControllerState::Controlling) {
+            if (!release()) {
+                fail(tr("释放防睡眠请求失败 / Could not release power request"));
+                return;
+            }
+            setState(ControllerState::Monitoring);
         }
-    } else if (m_keepAwakeEngine.isRunning()) {
-        m_keepAwakeEngine.stop();
-        setState(ControllerState::Monitoring);
-    }
-}
-
-// 用户重新活动时立刻让出控制 / Release control immediately when the user becomes active again.
-void AppController::onUserBecameActive() {
-    if (m_keepAwakeEngine.isRunning()) {
-        m_keepAwakeEngine.stop();
-    }
-
-    if (m_settings.enabled) {
-        setState(ControllerState::Monitoring);
-    }
-}
-
-// 设置状态并通知界面 / Set state and notify the UI.
-void AppController::setState(ControllerState state) {
-    if (m_state == state) {
         return;
     }
 
-    m_state = state;
-    emit stateTextChanged(buildStateText(m_state));
+    if (m_settings.keepAwakeMode == KeepAwakeMode::Native) {
+        if (m_nativeHeld) return;
+        m_nativeHeld = KeepAwakeEngine::setNative(true);
+        if (!m_nativeHeld) {
+            fail(tr("系统拒绝防睡眠请求 / Power request failed"));
+            return;
+        }
+    } else {
+        if (sample->now < m_nextAction) return;
+        const quint32 tick = quint32(sample->now);
+        if (!tick) return; // Zero asks Windows to choose the event timestamp.
+        if (!KeepAwakeEngine::performInput(m_settings, m_alternate, tick)) {
+            fail(tr("模拟输入失败 / Could not send input"));
+            return;
+        }
+        m_ownInput = tick;
+        m_alternate = !m_alternate;
+        m_nextAction = sample->now + quint64(m_settings.actionIntervalSeconds) * 1000;
+    }
+    setState(ControllerState::Controlling);
 }
 
-// 将状态转换为界面显示文本 / Convert state enum to a UI text string.
-QString AppController::buildStateText(ControllerState state) const {
-    const QString modeText = modeToDisplayText(m_settings.keepAwakeMode);
-
-    switch (state) {
-    case ControllerState::Stopped:
-        return QString::fromUtf8("已停止 / Stopped");
-    case ControllerState::Monitoring:
-        return QString::fromUtf8("监控中（%1）/ Monitoring (%1)").arg(modeText);
-    case ControllerState::Controlling:
-        return QString::fromUtf8("已接管（%1）/ Controlling (%1)").arg(modeText);
+void AppController::setState(ControllerState state) {
+    m_state = state;
+    if (state == ControllerState::Stopped) {
+        emit stateTextChanged(tr("已停止 / Stopped"));
+        return;
     }
-
-    return QString::fromUtf8("未知状态 / Unknown state");
+    const QString mode = modeToDisplayText(m_settings.keepAwakeMode);
+    emit stateTextChanged(state == ControllerState::Monitoring
+                          ? tr("监控中 / Monitoring (%1)").arg(mode)
+                          : tr("已接管 / Controlling (%1)").arg(mode));
 }

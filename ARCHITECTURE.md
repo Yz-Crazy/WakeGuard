@@ -6,8 +6,8 @@ WakeGuard 是一个面向 Windows 的桌面防睡眠工具，目标是在 **尽�
 
 当前项目约束如下：
 
-- UI 框架：Qt5 Widgets
-- 语言标准：C++11
+- UI 框架：Qt6 Widgets
+- 语言标准：C++17
 - 目标平台：Windows
 - 当前开发环境：macOS 下编写，Windows 下运行与验证
 
@@ -19,8 +19,8 @@ WakeGuard 是一个面向 Windows 的桌面防睡眠工具，目标是在 **尽�
 
 ### 2.1 功能需求
 
-1. 使用 Qt5 做 UI 界面。
-2. 使用 C++11 实现核心逻辑。
+1. 使用 Qt6 做 UI 界面。
+2. 使用 C++17 实现核心逻辑。
 3. 支持模拟鼠标滑动，并可选择模式。
 4. 支持模拟鼠标滚动，并可选择模式。
 5. 支持模拟键盘操作，并可选择模式且允许设置指定按键。
@@ -80,7 +80,7 @@ WakeGuard 是一个面向 Windows 的桌面防睡眠工具，目标是在 **尽�
 
 ```text
 +--------------------------------------------------+
-| MainWindow (Qt5 UI / Tray / User interaction)    |
+| MainWindow (Qt6 UI / Tray / User interaction)    |
 +--------------------------------------------------+
 | AppController (State coordination / Orchestration)|
 +--------------------------------------------------+
@@ -121,6 +121,7 @@ WakeGuard/
     ├── KeepAwakeEngine.cpp
     ├── InputSimulator.h
     ├── InputSimulator.cpp
+    ├── PowerRequest.cpp
     ├── SettingsManager.h
     ├── SettingsManager.cpp
     ├── StartupManager.h
@@ -226,7 +227,7 @@ WakeGuard/
 
 实现方式：
 
-- 使用 `QTimer` 每 1 秒轮询一次。
+- 控制器使用一个 `QTimer` 每秒采样一次。
 - Windows 下通过 `GetLastInputInfo()` 获取最后输入时间。
 - 使用系统 tick 计算空闲毫秒数。
 
@@ -248,7 +249,7 @@ WakeGuard/
 
 - 按当前模式执行防睡眠动作。
 - 控制动作的启动与停止。
-- 统一管理动作执行周期。
+- 由控制器统一管理动作执行周期。
 
 支持模式：
 
@@ -256,10 +257,11 @@ WakeGuard/
 2. `MouseMove`
 3. `MouseWheel`
 4. `Keyboard`
+5. `Combined`
 
 内部机制：
 
-- 使用 `QTimer` 按设定周期触发一次动作。
+- 原生请求持续到释放，模拟动作按周期批量执行。
 - 不关心界面，只关心配置和执行。
 
 ---
@@ -516,7 +518,7 @@ WakeGuard/
   ↓
 初始化主窗口、托盘、控制器
   ↓
-若启用监控，则启动 IdleMonitor
+若启用监控，控制器开始定时读取空闲时长
   ↓
 持续检查用户空闲时间
   ↓
@@ -526,7 +528,7 @@ WakeGuard/
     启动 KeepAwakeEngine
     进入 Controlling
   ↓
-按设定周期执行防睡眠动作
+持续保持原生请求，或按设定周期执行模拟动作
   ↓
 若用户恢复活动
     立即停止 KeepAwakeEngine
@@ -537,7 +539,7 @@ WakeGuard/
 
 ## 12. 关键技术点 / Key Technologies
 
-### 12.1 Qt5
+### 12.1 Qt6
 
 用途：
 
@@ -571,7 +573,7 @@ WakeGuard/
 - 设置与托盘框架
 - Windows API 入口封装
 
-后续仍需在 Windows + Qt5 环境下重点验证：
+后续仍需在 Windows + Qt6 环境下重点验证：
 
 - Qt 工程构建与链接
 - 元对象系统（moc）相关细节
@@ -602,7 +604,7 @@ WakeGuard 的初始设计以以下目标为中心：
 - **稳定**
 - **低干扰**
 - **易扩展**
-- **Qt5 + C++11 + Windows API 分层清晰**
+- **Qt6 + C++17 + Windows API 分层清晰**
 
 程序的核心思想不是“持续粗暴地模拟输入”，而是：
 

@@ -80,8 +80,9 @@ jobs:
           & $env:VS_SHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           $PSNativeCommandUseErrorActionPreference = $true
           # Qt6BundledZLIB and other static dependencies are siblings of the Qt6 package.
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWAKEGUARD_STATIC=ON "-DCMAKE_PREFIX_PATH:PATH=$env:QT_ROOT"
-          cmake --build build --target WakeGuard --parallel 4
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWAKEGUARD_STATIC=ON -DBUILD_TESTING=ON "-DCMAKE_PREFIX_PATH:PATH=$env:QT_ROOT"
+          cmake --build build --parallel 4
+          ctest --test-dir build --output-on-failure --no-tests=error
 
           $report = dumpbin.exe /nologo /dependents build\WakeGuard.exe
           $report

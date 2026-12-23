@@ -209,7 +209,7 @@ Types.h
 - `updateIdleTime(qint64 milliseconds)`
 - `updateModeControls()`
 - `startMonitoring()`
-- `stopMonitoring()`
+- 停止按钮和托盘停止动作直接调用 `AppController::stop()`
 - `restoreFromTray()`
 - `minimizeToTray()`
 - `quitApplication()`
@@ -247,34 +247,12 @@ Types.h
 4. 根据空闲状态决定是否接管
 5. 用户恢复活动时停止接管
 
-### 典型成员
+### 状态和接口
 
-- `SettingsManager m_settingsManager`
-- `StartupManager m_startupManager`
-- `IdleMonitor m_idleMonitor`
-- `KeepAwakeEngine m_keepAwakeEngine`
-- `AppSettings m_settings`
-- `ControllerState m_state`
-
-### 主要方法建议
-
-- `initialize()`
-- `settings() const`
-- `updateSettings(const AppSettings &settings)`
-- `start()`
-- `stop()`
-- `stateText() const`
-- `state() const`
-- `setState(ControllerState state)`
-- `buildStateText(ControllerState state) const`
-- `onIdleTimeChanged(qint64 milliseconds)`
-- `onUserBecameActive()`
-
-### 信号建议
-
-- `settingsChanged(const AppSettings &settings)`
-- `stateTextChanged(const QString &text)`
-- `idleTimeChanged(qint64 milliseconds)`
+- `AppController` 持有当前配置、运行状态和一个每秒触发的定时器。
+- `initialize()` 加载配置，`updateSettings(settings)`、`start(settings)` 和 `stop()` 共用一次提交与通知流程。
+- `poll()` 采样后决定是否执行，`release()` 负责清理接管状态。
+- `settingsChanged`、`stateTextChanged`、`idleTimeChanged` 和 `errorOccurred` 分别同步配置、状态、空闲时间和错误信息。
 
 ### 状态流转
 
@@ -292,212 +270,25 @@ Types.h
 
 ---
 
-## 4.3 `IdleMonitor`
+## 4.3 IdleMonitor
 
-### 文件
+`read()` 返回可选的 `InputSample`。采样失败时返回空值。该模块只负责读取时钟和最后输入时间。
 
-- `src/IdleMonitor.h`
-- `src/IdleMonitor.cpp`
+## 4.4 KeepAwakeEngine
 
-### 继承
+`performInput()` 根据配置生成一批模拟动作。`setNative()` 在 PowerRequest.cpp 中申请或释放持续唤醒请求。两个入口都向控制器报告执行结果。
 
-- `QObject`
+## 4.5 InputSimulator
 
-### 核心职责
+`send()` 把一批动作转换成带同一时间戳的 Windows 输入事件，并检查实际发送的数量。
 
-1. 周期性检测系统空闲时间
-2. 记录最近空闲毫秒值
-3. 识别用户重新活动事件
-4. 向控制器发送更新信号
+## 4.6 SettingsManager
 
-### 典型成员
+`load()` 和 `save()` 使用局部 QSettings 对象，共用键名和字段映射。加载时校验范围，异常配置禁止自动执行。开机启动项由 StartupManager 读取。
 
-- `QTimer m_timer`
-- `qint64 m_lastIdleMilliseconds`
+## 4.7 StartupManager
 
-### 主要方法建议
-
-- `start()`
-- `stop()`
-- `currentIdleMilliseconds() const`
-- `updateIdleState()`
-- `queryIdleMilliseconds() const`
-
-### 信号建议
-
-- `idleTimeChanged(qint64 milliseconds)`
-- `userBecameActive()`
-
-### 技术实现点
-
-- 使用 `QTimer` 每秒触发一次
-- Windows 下调用 `GetLastInputInfo()`
-
-### 设计说明
-
-- 不关心当前设置中的空闲阈值
-- 仅负责检测与通知，不做接管决策
-
----
-
-## 4.4 `KeepAwakeEngine`
-
-### 文件
-
-- `src/KeepAwakeEngine.h`
-- `src/KeepAwakeEngine.cpp`
-
-### 继承
-
-- `QObject`
-
-### 核心职责
-
-1. 根据当前模式执行动作
-2. 管理动作定时器
-3. 启动与停止防睡眠行为
-4. 维护当前引擎配置
-
-### 典型成员
-
-- `QTimer m_actionTimer`
-- `AppSettings m_settings`
-- `InputSimulator m_inputSimulator`
-- `bool m_running`
-- `bool m_wheelAlternateDirection`
-
-### 主要方法建议
-
-- `applySettings(const AppSettings &settings)`
-- `start()`
-- `stop()`
-- `isRunning() const`
-- `performAction()`
-- `performNativeMode()`
-- `performMouseMoveMode()`
-- `performMouseWheelMode()`
-- `performKeyboardMode()`
-
-### 设计说明
-
-- 不直接处理 UI 状态
-- 不判断用户是否空闲
-- 只执行“当前应做的动作”
-
-### 扩展建议
-
-后续可以增加：
-
-- `performMixedMode()`
-- `performRandomizedMode()`
-- `performSafeModeForSpecificApps()`
-
----
-
-## 4.5 `InputSimulator`
-
-### 文件
-
-- `src/InputSimulator.h`
-- `src/InputSimulator.cpp`
-
-### 继承
-
-- `QObject`
-
-### 核心职责
-
-1. 封装鼠标移动模拟
-2. 封装滚轮模拟
-3. 封装按键按下与释放模拟
-
-### 主要方法建议
-
-- `simulateMouseMove(int dx, int dy) const`
-- `simulateMouseWheel(int delta) const`
-- `simulateKeyPress(int virtualKey) const`
-
-### 技术实现点
-
-- Windows 下通过 `SendInput()` 实现
-
-### 设计说明
-
-- 返回 `bool` 表示执行是否成功
-- 当前阶段可只做最基础封装
-- 后续可扩展更细粒度诊断
-
----
-
-## 4.6 `SettingsManager`
-
-### 文件
-
-- `src/SettingsManager.h`
-- `src/SettingsManager.cpp`
-
-### 继承
-
-- `QObject`
-
-### 核心职责
-
-1. 从本地持久化存储读取配置
-2. 将配置写回本地持久化存储
-
-### 主要方法建议
-
-- `load() const`
-- `save(const AppSettings &settings)`
-- `createSettings() const`
-
-### 设计说明
-
-- 读写细节集中封装
-- 控制器不需要关心底层键名与路径
-
-### 后续扩展建议
-
-- 增加配置版本字段
-- 增加配置迁移能力
-- 增加合法性修正逻辑
-
----
-
-## 4.7 `StartupManager`
-
-### 文件
-
-- `src/StartupManager.h`
-- `src/StartupManager.cpp`
-
-### 继承
-
-- `QObject`
-
-### 核心职责
-
-1. 判断当前用户开机启动状态
-2. 启用或关闭开机启动
-3. 管理注册表项名称
-
-### 主要方法建议
-
-- `isEnabled() const`
-- `setEnabled(bool enabled, const QString &applicationPath) const`
-- `registryValueName() const`
-
-### 技术实现点
-
-- 使用 `QSettings` 访问 Run 注册表路径
-- 写入路径时进行引号包装
-
-### 设计说明
-
-- 不处理系统级启动项
-- 不请求管理员权限
-
----
+`isEnabled()` 比较当前用户 Run 项和当前程序路径。`setEnabled()` 对含空格的路径加引号，并在写入后核对结果。
 
 ## 5. 类之间的关系
 

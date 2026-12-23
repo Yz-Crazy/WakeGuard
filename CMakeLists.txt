@@ -17,6 +17,13 @@ if (WAKEGUARD_STATIC)
     endif()
 endif()
 
+if (MSVC)
+    add_compile_options(/utf-8)
+    if (WAKEGUARD_STATIC)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+endif()
+
 set(WAKE_GUARD_SOURCES
     main.cpp
     src/MainWindow.cpp
@@ -24,6 +31,7 @@ set(WAKE_GUARD_SOURCES
     src/IdleMonitor.cpp
     src/KeepAwakeEngine.cpp
     src/InputSimulator.cpp
+    src/PowerRequest.cpp
     src/SettingsManager.cpp
     src/StartupManager.cpp
 )
@@ -46,11 +54,15 @@ qt6_add_executable(WakeGuard WIN32
 
 target_link_libraries(WakeGuard PRIVATE Qt6::Widgets)
 
-if (MSVC)
-    target_compile_options(WakeGuard PRIVATE /utf-8)
-    if (WAKEGUARD_STATIC)
-        set_property(TARGET WakeGuard PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    endif()
+include(CTest)
+if (BUILD_TESTING)
+    qt6_add_executable(ControllerTests tests/ControllerTests.cpp src/AppController.cpp src/KeepAwakeEngine.cpp)
+    target_include_directories(ControllerTests PRIVATE src)
+    add_test(NAME controller COMMAND ControllerTests)
+
+    qt6_add_executable(SettingsTests tests/SettingsTests.cpp src/SettingsManager.cpp)
+    target_include_directories(SettingsTests PRIVATE src)
+    add_test(NAME settings COMMAND SettingsTests)
 endif()
 
 if (WIN32)

@@ -10,8 +10,8 @@
 
 WakeGuard 技术设计的核心目标如下：
 
-1. 使用 Qt5 Widgets 构建桌面图形界面。
-2. 使用 C++11 实现控制逻辑与核心模块。
+1. 使用 Qt6 Widgets 构建桌面图形界面。
+2. 使用 C++17 实现控制逻辑与核心模块。
 3. 使用 Windows API 实现空闲检测、输入模拟和原生防睡眠。
 4. 将 UI、控制器、平台能力、配置持久化分层解耦。
 5. 优先保证“低干扰”和“可维护性”。
@@ -22,23 +22,23 @@ WakeGuard 技术设计的核心目标如下：
 
 ## 3.1 开发语言
 
-- C++11
+- C++17
 
 选择原因：
 
 - 满足项目约束。
-- 足以支撑 Qt5 与 Windows API 的调用需求。
+- 足以支撑 Qt6 与 Windows API 的调用需求。
 - 兼顾可读性与兼容性。
 
 ## 3.2 UI 框架
 
-- Qt5 Widgets
+- Qt6 Widgets
 
 选择原因：
 
 - 适合传统桌面工具。
 - 托盘、窗口、表单控件、信号槽机制成熟。
-- 与 C++11 结合稳定。
+- 与 C++17 结合稳定。
 
 ## 3.3 构建系统
 
@@ -239,74 +239,19 @@ WakeGuard 技术设计的核心目标如下：
 
 ---
 
-## 6.4 `IdleMonitor`
+## 6.4 空闲检测
 
-职责：
+控制器每秒调用一次 `IdleMonitor::read()`。采样包含系统启动以来的毫秒数和最后输入的 32 位时间戳。计算差值时按无符号 32 位处理回绕。读取失败会停止监控。
 
-- 定时检测系统空闲时间
-- 发现用户重新活动
-- 向控制器发送空闲时长更新
+每批模拟输入都使用采样时的非零时间戳。只有整批成功且下一次采样的最后输入时间与该时间戳完全相等时，才沿用上次用户输入时间。时间戳只有毫秒级精度，同一时刻的输入无法完全区分。系统改写时间戳或其他程序产生输入时，按外部活动处理。
 
-技术方案：
+## 6.5 动作执行
 
-- 使用 `QTimer` 每秒轮询
-- Windows 下调用 `GetLastInputInfo()`
-- 通过系统 tick 与最后输入时间差值计算空闲毫秒数
+控制器依次检查空闲阈值、动作期限和执行结果。原生模式在接管时调用一次 `SetThreadExecutionState`，在用户恢复活动、停止和退出时释放。模拟模式从上一次成功发送开始计时，错过周期后只执行一批。
 
-设计原因：
+## 6.6 模拟输入
 
-- 不需要线程
-- 轮询频率低
-- 实现简单稳定
-
----
-
-## 6.5 `KeepAwakeEngine`
-
-职责：
-
-- 根据当前模式执行一次防睡眠动作
-- 管理动作执行周期
-- 对外提供 `start()` / `stop()` / `applySettings()`
-
-支持模式：
-
-- Native
-- MouseMove
-- MouseWheel
-- Keyboard
-
-技术方案：
-
-- 使用一个 `QTimer` 控制动作周期
-- 每次定时触发，根据当前模式执行相应动作
-- 将具体输入模拟交给 `InputSimulator`
-
----
-
-## 6.6 `InputSimulator`
-
-职责：
-
-- 封装所有输入模拟逻辑
-
-对外接口建议：
-
-- `simulateMouseMove(int dx, int dy)`
-- `simulateMouseWheel(int delta)`
-- `simulateKeyPress(int virtualKey)`
-
-技术方案：
-
-- 通过 `SendInput()` 实现
-- 鼠标移动、滚轮和键盘输入分别封装
-
-设计目的：
-
-- 让 `KeepAwakeEngine` 不直接接触平台细节
-- 方便后续统一收敛安全策略
-
----
+`KeepAwakeEngine` 生成移动、滚轮和按键参数。`InputSimulator` 将往返移动、滚轮、按下和松开组装成最多五个事件，一次调用 `SendInput`。综合模式至少选择一项。发送失败时停止监控，若仅缺少最后一个松键事件则尝试补发。
 
 ## 6.7 `SettingsManager`
 
@@ -464,45 +409,26 @@ AppController 加载配置
   ↓
 同步配置到 UI 和引擎
   ↓
-若 enabled=true，则启动 IdleMonitor
+若配置有效且启用，则启动控制器计时器
 ```
 
 ## 9.2 空闲检测与接管流程
 
-```text
-IdleMonitor 每秒轮询一次
-  ↓
-读取当前空闲时间
-  ↓
-发出 idleTimeChanged
-  ↓
-AppController 判断是否达到 idleThresholdSeconds
-  ↓
-达到阈值：启动 KeepAwakeEngine
-未达到阈值：保持 Monitoring
-```
+控制器每秒先采样、更新界面，再按阈值判断。达到阈值并成功执行后进入接管状态。重复启动会保留当前状态。
 
 ## 9.3 用户恢复活动流程
 
-```text
-IdleMonitor 检测到空闲时间回落
-  ↓
-发出 userBecameActive
-  ↓
-AppController 停止 KeepAwakeEngine
-  ↓
-状态回到 Monitoring
-```
+检测到新的用户输入后，控制器在本次轮询中停止接管、取消后续动作并返回监控状态。
 
 ## 9.4 托盘行为流程
 
 ```text
-用户点击关闭按钮
+用户点击最小化或关闭按钮
   ↓
-若 minimizeToTray = true
+若开启最小化到托盘且托盘可用
     隐藏窗口到托盘
 否则
-    正常关闭
+    保留系统默认行为
 ```
 
 ---
@@ -530,7 +456,7 @@ AppController 停止 KeepAwakeEngine
 
 ### 11.1 非 Windows 平台
 
-- 空闲检测返回 0
+- 禁用监控
 - 输入模拟返回失败
 - 开机启动返回失败
 
@@ -539,15 +465,13 @@ AppController 停止 KeepAwakeEngine
 - 保证代码结构可维护
 - 功能行为明确仅在 Windows 生效
 
-### 11.2 开机启动失败
+### 11.2 设置保存失败
 
-- 界面仍然保留当前勾选意图，但控制器应尽量同步真实状态
-- 建议后续增加错误提示信息
+开机启动项按当前程序路径核对。写入失败时回读真实状态并提示。普通设置保存失败时保留本次内存设置并提示。
 
-### 11.3 输入模拟失败
+### 11.3 执行失败
 
-- 当前阶段可先返回 `false`
-- 后续建议加日志或状态提示
+空闲读取失败、原生请求失败或模拟输入未完整发送时停止监控，更新状态栏，窗口隐藏时也发送托盘提示。
 
 ---
 
@@ -586,7 +510,7 @@ AppController 停止 KeepAwakeEngine
 - `CMAKE_AUTOMOC ON`
 - `CMAKE_AUTOUIC ON`
 - `CMAKE_AUTORCC ON`
-- `find_package(Qt5 REQUIRED COMPONENTS Widgets)`
+- `find_package(Qt6 REQUIRED COMPONENTS Widgets)`
 - Windows 下链接 `user32`
 
 ## 13.2 条件编译
@@ -650,7 +574,7 @@ Windows 相关代码必须使用：
 
 WakeGuard 的技术设计强调：
 
-- Qt5 UI 与 Windows API 分层
+- Qt6 UI 与 Windows API 分层
 - 控制器驱动的状态管理
 - 配置统一建模
 - 以“用户空闲后接管、恢复后立即让出”为核心逻辑

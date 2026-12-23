@@ -2,6 +2,7 @@
 #define TYPES_H
 
 #include <QString>
+#include <tuple>
 
 // 防睡眠动作模式枚举 / Enumeration of keep-awake action modes.
 enum class KeepAwakeMode {
@@ -36,38 +37,39 @@ enum class ControllerState {
 
 // 应用配置结构 / Structure for all persisted application settings.
 struct AppSettings {
-    bool enabled;
-    bool autoStart;
-    bool minimizeToTray;
-    int idleThresholdSeconds;
-    int actionIntervalSeconds;
-    KeepAwakeMode keepAwakeMode;
-    MouseMoveMode mouseMoveMode;
-    int mouseMovePixels;
-    MouseWheelMode mouseWheelMode;
-    int mouseWheelDelta;
-    int keyboardVirtualKey;
-    bool combinedUseMouseMove;
-    bool combinedUseMouseWheel;
-    bool combinedUseKeyboard;
+    bool enabled = false;
+    bool autoStart = false;
+    bool minimizeToTray = true;
+    int idleThresholdSeconds = 300;
+    int actionIntervalSeconds = 60;
+    KeepAwakeMode keepAwakeMode = KeepAwakeMode::Native;
+    MouseMoveMode mouseMoveMode = MouseMoveMode::Restore;
+    int mouseMovePixels = 1;
+    MouseWheelMode mouseWheelMode = MouseWheelMode::Alternate;
+    int mouseWheelDelta = 120;
+    int keyboardVirtualKey = 0x87;
+    bool combinedUseMouseMove = true;
+    bool combinedUseMouseWheel = true;
+    bool combinedUseKeyboard = true;
 
-    AppSettings()
-        : enabled(false),
-          autoStart(false),
-          minimizeToTray(true),
-          idleThresholdSeconds(300),
-          actionIntervalSeconds(60),
-          keepAwakeMode(KeepAwakeMode::Native),
-          mouseMoveMode(MouseMoveMode::Restore),
-          mouseMovePixels(1),
-          mouseWheelMode(MouseWheelMode::Alternate),
-          mouseWheelDelta(120),
-          keyboardVirtualKey(0x87),
-          combinedUseMouseMove(true),
-          combinedUseMouseWheel(true),
-          combinedUseKeyboard(true) {
+    bool hasAction() const {
+        return keepAwakeMode != KeepAwakeMode::Combined
+               || combinedUseMouseMove || combinedUseMouseWheel || combinedUseKeyboard;
+    }
+
+    bool operator==(const AppSettings &other) const;
+
+private:
+    auto fields() const {
+        return std::tie(enabled, autoStart, minimizeToTray, idleThresholdSeconds, actionIntervalSeconds,
+                        keepAwakeMode, mouseMoveMode, mouseMovePixels, mouseWheelMode, mouseWheelDelta,
+                        keyboardVirtualKey, combinedUseMouseMove, combinedUseMouseWheel, combinedUseKeyboard);
     }
 };
+
+inline bool AppSettings::operator==(const AppSettings &other) const {
+    return fields() == other.fields();
+}
 
 // 将模式转换为界面显示文本 / Convert mode enum to UI display text.
 inline QString modeToDisplayText(KeepAwakeMode mode) {

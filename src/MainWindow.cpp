@@ -50,9 +50,6 @@ MainWindow::MainWindow(QWidget *parent)
     setupConnections();
 
     m_controller.initialize();
-    loadSettingsToUi(m_controller.settings());
-    updateStateText(m_controller.stateText());
-    updateModeControls();
 }
 
 // 析构主窗口并清理托盘对象 / Destroy the main window and clean up tray objects.
@@ -94,9 +91,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
 // 从界面收集配置并应用 / Collect settings from the UI and apply them.
 void MainWindow::applySettingsFromUi() {
-    const AppSettings settings = buildSettingsFromUi();
-    m_controller.updateSettings(settings);
-    updateModeControls();
+    m_controller.updateSettings(buildSettingsFromUi());
 }
 
 // 从界面构建设置快照 / Build a settings snapshot from the current UI state.
@@ -118,37 +113,8 @@ AppSettings MainWindow::buildSettingsFromUi() const {
     return settings;
 }
 
-// 判断界面是否存在未保存修改 / Check whether the UI currently differs from persisted settings.
-bool MainWindow::hasPendingSettingsChanges() const {
-    const AppSettings currentSettings = m_controller.settings();
-    const AppSettings uiSettings = buildSettingsFromUi();
-
-    return uiSettings.keepAwakeMode != currentSettings.keepAwakeMode
-           || uiSettings.idleThresholdSeconds != currentSettings.idleThresholdSeconds
-           || uiSettings.actionIntervalSeconds != currentSettings.actionIntervalSeconds
-           || uiSettings.mouseMoveMode != currentSettings.mouseMoveMode
-           || uiSettings.mouseMovePixels != currentSettings.mouseMovePixels
-           || uiSettings.mouseWheelMode != currentSettings.mouseWheelMode
-           || uiSettings.mouseWheelDelta != currentSettings.mouseWheelDelta
-           || uiSettings.keyboardVirtualKey != currentSettings.keyboardVirtualKey
-           || uiSettings.combinedUseMouseMove != currentSettings.combinedUseMouseMove
-           || uiSettings.combinedUseMouseWheel != currentSettings.combinedUseMouseWheel
-           || uiSettings.combinedUseKeyboard != currentSettings.combinedUseKeyboard
-           || uiSettings.autoStart != currentSettings.autoStart
-           || uiSettings.minimizeToTray != currentSettings.minimizeToTray;
-}
-
-// 启动监控流程 / Start the monitoring workflow.
 void MainWindow::startMonitoring() {
-    applySettingsFromUi();
-    m_controller.start();
-    updateModeControls();
-}
-
-// 停止监控流程 / Stop monitoring.
-void MainWindow::stopMonitoring() {
-    m_controller.stop();
-    updateModeControls();
+    m_controller.start(buildSettingsFromUi());
 }
 
 // 安全退出应用，避免被 closeEvent 再次最小化 / Quit safely without being minimized again by closeEvent.
@@ -162,6 +128,7 @@ void MainWindow::quitApplication() {
 
 // 将控制器设置同步到界面控件 / Synchronize controller settings into UI widgets.
 void MainWindow::loadSettingsToUi(const AppSettings &settings) {
+    m_loadingSettings = true;
     m_modeComboBox->setCurrentIndex(m_modeComboBox->findData(static_cast<int>(settings.keepAwakeMode)));
     m_idleThresholdSpinBox->setValue(settings.idleThresholdSeconds);
     m_actionIntervalSpinBox->setValue(settings.actionIntervalSeconds);
@@ -175,6 +142,7 @@ void MainWindow::loadSettingsToUi(const AppSettings &settings) {
     m_combinedKeyboardCheckBox->setChecked(settings.combinedUseKeyboard);
     m_autoStartCheckBox->setChecked(settings.autoStart);
     m_minimizeToTrayCheckBox->setChecked(settings.minimizeToTray);
+    m_loadingSettings = false;
     updateModeControls();
 }
 
@@ -192,6 +160,7 @@ void MainWindow::updateIdleTime(qint64 milliseconds) {
 
 // 根据当前模式启用或禁用参数控件 / Enable or disable parameter widgets according to current mode.
 void MainWindow::updateModeControls() {
+    if (m_loadingSettings) return;
     const KeepAwakeMode mode = static_cast<KeepAwakeMode>(m_modeComboBox->currentData().toInt());
     const bool supported = m_controller.isKeepAwakeSupported();
     const bool running = supported && m_controller.state() != ControllerState::Stopped;
@@ -206,14 +175,18 @@ void MainWindow::updateModeControls() {
     const bool keyboardEnabled = editable
                                  && (mode == KeepAwakeMode::Keyboard
                                      || (mode == KeepAwakeMode::Combined && m_combinedKeyboardCheckBox->isChecked()));
-    const bool hasPendingChanges = hasPendingSettingsChanges();
+    const AppSettings settings = buildSettingsFromUi();
+    const bool valid = settings.hasAction();
+    const bool hasPendingChanges = !(settings == m_controller.settings());
+    m_startAction->setEnabled(editable && valid);
+    m_stopAction->setEnabled(running);
 
-    m_startButton->setEnabled(editable);
+    m_startButton->setEnabled(editable && valid);
     m_stopButton->setEnabled(running);
-    m_applyButton->setEnabled(editable && hasPendingChanges);
+    m_applyButton->setEnabled(editable && valid && hasPendingChanges);
     m_modeComboBox->setEnabled(editable);
     m_idleThresholdSpinBox->setEnabled(editable);
-    m_actionIntervalSpinBox->setEnabled(editable);
+    m_actionIntervalSpinBox->setEnabled(editable && mode != KeepAwakeMode::Native);
     m_autoStartCheckBox->setEnabled(editable);
     m_minimizeToTrayCheckBox->setEnabled(editable);
 
@@ -226,6 +199,11 @@ void MainWindow::updateModeControls() {
     m_mouseWheelModeComboBox->setEnabled(mouseWheelEnabled);
     m_mouseWheelDeltaSpinBox->setEnabled(mouseWheelEnabled);
     m_keyboardKeyComboBox->setEnabled(keyboardEnabled);
+
+    if (!valid)
+        statusBar()->showMessage(tr("综合模式请至少选择一个动作 / Select at least one action"));
+    else if (supported)
+        statusBar()->showMessage(m_statusValueLabel->text());
 
     if (!supported) {
         updateStateText(QString::fromUtf8("当前平台不支持实际防睡眠，仅支持 Windows / Actual keep-awake is supported on Windows only"));
@@ -276,11 +254,9 @@ void MainWindow::setupUi() {
     QGroupBox *generalGroup = new QGroupBox(QString::fromUtf8("通用设置 / General Settings"), centralWidget);
     QFormLayout *generalLayout = new QFormLayout(generalGroup);
     m_modeComboBox = new QComboBox(generalGroup);
-    m_modeComboBox->addItem(QString::fromUtf8("原生防睡眠 / Native keep-awake"), static_cast<int>(KeepAwakeMode::Native));
-    m_modeComboBox->addItem(QString::fromUtf8("鼠标滑动 / Mouse move"), static_cast<int>(KeepAwakeMode::MouseMove));
-    m_modeComboBox->addItem(QString::fromUtf8("鼠标滚动 / Mouse wheel"), static_cast<int>(KeepAwakeMode::MouseWheel));
-    m_modeComboBox->addItem(QString::fromUtf8("键盘操作 / Keyboard input"), static_cast<int>(KeepAwakeMode::Keyboard));
-    m_modeComboBox->addItem(QString::fromUtf8("综合模式 / Combined mode"), static_cast<int>(KeepAwakeMode::Combined));
+    for (auto mode : {KeepAwakeMode::Native, KeepAwakeMode::MouseMove, KeepAwakeMode::MouseWheel,
+                      KeepAwakeMode::Keyboard, KeepAwakeMode::Combined})
+        m_modeComboBox->addItem(modeToDisplayText(mode), int(mode));
 
     m_idleThresholdSpinBox = new QSpinBox(generalGroup);
     m_idleThresholdSpinBox->setRange(5, 24 * 60 * 60);
@@ -365,7 +341,7 @@ void MainWindow::setupUi() {
 void MainWindow::setupConnections() {
     connect(m_applyButton, SIGNAL(clicked()), this, SLOT(applySettingsFromUi()));
     connect(m_startButton, SIGNAL(clicked()), this, SLOT(startMonitoring()));
-    connect(m_stopButton, SIGNAL(clicked()), this, SLOT(stopMonitoring()));
+    connect(m_stopButton, &QPushButton::clicked, &m_controller, &AppController::stop);
     connect(m_modeComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(updateModeControls()));
     connect(m_idleThresholdSpinBox, SIGNAL(valueChanged(int)), this, SLOT(updateModeControls()));
     connect(m_actionIntervalSpinBox, SIGNAL(valueChanged(int)), this, SLOT(updateModeControls()));
@@ -380,9 +356,14 @@ void MainWindow::setupConnections() {
     connect(m_autoStartCheckBox, SIGNAL(toggled(bool)), this, SLOT(updateModeControls()));
     connect(m_minimizeToTrayCheckBox, SIGNAL(toggled(bool)), this, SLOT(updateModeControls()));
 
-    connect(&m_controller, SIGNAL(settingsChanged(AppSettings)), this, SLOT(loadSettingsToUi(AppSettings)));
-    connect(&m_controller, SIGNAL(stateTextChanged(QString)), this, SLOT(updateStateText(QString)));
-    connect(&m_controller, SIGNAL(idleTimeChanged(qint64)), this, SLOT(updateIdleTime(qint64)));
+    connect(&m_controller, &AppController::settingsChanged, this, &MainWindow::loadSettingsToUi);
+    connect(&m_controller, &AppController::stateTextChanged, this, &MainWindow::updateStateText);
+    connect(&m_controller, &AppController::idleTimeChanged, this, &MainWindow::updateIdleTime);
+    connect(&m_controller, &AppController::errorOccurred, this, [this](const QString &message) {
+        statusBar()->showMessage(message);
+        if (isHidden() || isMinimized())
+            m_trayIcon->showMessage(windowTitle(), message, QSystemTrayIcon::Warning);
+    });
 }
 
 // 初始化托盘图标和菜单 / Initialize the tray icon and its menu.
@@ -404,22 +385,14 @@ void MainWindow::setupTray() {
             this, SLOT(onTrayIconActivated(QSystemTrayIcon::ActivationReason)));
     connect(m_showAction, SIGNAL(triggered()), this, SLOT(restoreFromTray()));
     connect(m_startAction, SIGNAL(triggered()), this, SLOT(startMonitoring()));
-    connect(m_stopAction, SIGNAL(triggered()), this, SLOT(stopMonitoring()));
+    connect(m_stopAction, &QAction::triggered, &m_controller, &AppController::stop);
     connect(m_quitAction, SIGNAL(triggered()), this, SLOT(quitApplication()));
 }
 
 // 填充可选虚拟键列表 / Populate the selectable virtual-key list.
 void MainWindow::populateKeyboardKeys() {
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F13"), 0x7C);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F14"), 0x7D);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F15"), 0x7E);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F16"), 0x7F);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F17"), 0x80);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F18"), 0x81);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F19"), 0x82);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F20"), 0x83);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F21"), 0x84);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F22"), 0x85);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F23"), 0x86);
-    m_keyboardKeyComboBox->addItem(QString::fromUtf8("F24 (推荐 / Recommended)"), 0x87);
+    for (int key = 13; key <= 24; ++key) {
+        const auto label = key == 24 ? tr("F24 (推荐 / Recommended)") : QStringLiteral("F%1").arg(key);
+        m_keyboardKeyComboBox->addItem(label, 0x70 + key - 1);
+    }
 }
