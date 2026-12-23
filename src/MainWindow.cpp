@@ -14,6 +14,7 @@
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -61,14 +62,28 @@ MainWindow::~MainWindow() {
     }
 }
 
-// 关闭窗口时根据配置决定是否隐藏到托盘 / Hide to tray on close when configured.
-void MainWindow::closeEvent(QCloseEvent *event) {
-    if (m_forceQuit) {
-        QMainWindow::closeEvent(event);
+bool MainWindow::canMinimizeToTray() const {
+    return !m_forceQuit && m_minimizeToTrayCheckBox->isChecked()
+           && m_trayIcon && m_trayIcon->isVisible() && QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() != QEvent::WindowStateChange || !isMinimized()) {
         return;
     }
 
-    if (m_minimizeToTrayCheckBox != 0 && m_minimizeToTrayCheckBox->isChecked()) {
+    // 等系统完成最小化后再隐藏，避免覆盖用户紧接着的还原操作。
+    QTimer::singleShot(0, this, [this] {
+        if (isMinimized() && !isHidden() && canMinimizeToTray()) {
+            minimizeToTray();
+        }
+    });
+}
+
+// 关闭窗口时根据配置决定是否隐藏到托盘 / Hide to tray on close when configured.
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (canMinimizeToTray()) {
         minimizeToTray();
         event->ignore();
         return;

@@ -23,8 +23,10 @@ public:
     ~MainWindow();
 
 protected:
+    void changeEvent(QEvent *event) override;
+
     // 在关闭时根据设置决定退出还是最小化到托盘 / Decide whether to quit or minimize to tray on close.
-    void closeEvent(QCloseEvent *event);
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     // 读取界面配置并应用 / Read settings from UI and apply them.
@@ -61,6 +63,8 @@ private slots:
     void minimizeToTray();
 
 private:
+    bool canMinimizeToTray() const;
+
     // 初始化界面组件 / Initialize UI widgets.
     void setupUi();
 
