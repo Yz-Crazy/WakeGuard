@@ -1,0 +1,109 @@
+name: Windows static build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      QT_VERSION: '6.8.3'
+      QT_SHA256: 992bf7766e214a341ef793eb3665fb784787d2fd666955f5f507f4c6f1f770dd
+      QT_ROOT: C:\qt-static
+      VS_SHELL: C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\Launch-VsDevShell.ps1
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Restore static Qt
+        id: qt
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.QT_ROOT }}
+          key: qtbase-${{ env.QT_VERSION }}-msvc2022-x64-mt-release-v1
+
+      - name: Build Qt Base with static runtime
+        if: steps.qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          & $env:VS_SHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location $env:RUNNER_TEMP
+          $version = $env:QT_VERSION
+          $series = ([version]$version).ToString(2)
+          $source = "qtbase-everywhere-src-$version"
+          curl.exe -fL --retry 3 -o qt.zip "https://download.qt.io/archive/qt/$series/$version/submodules/$source.zip"
+          if ((Get-FileHash qt.zip -Algorithm SHA256).Hash -ne $env:QT_SHA256) {
+            throw 'Qt source checksum mismatch'
+          }
+          tar.exe -xf qt.zip
+          New-Item -ItemType Directory qt-build | Out-Null
+          Set-Location qt-build
+          $options = @(
+            '-prefix', $env:QT_ROOT, '-opensource', '-confirm-license',
+            '-release', '-static', '-static-runtime', '-nomake', 'examples', '-nomake', 'tests',
+            '-qt-zlib', '-qt-libpng', '-qt-libjpeg', '-qt-pcre', '-qt-freetype', '-qt-harfbuzz',
+            '-no-opengl', '-no-openssl', '-no-icu', '-no-zstd'
+          )
+          & "..\$source\configure.bat" @options
+          cmake --build . --parallel 4
+          cmake --install .
+
+      - name: Build WakeGuard and check DLL imports
+        shell: pwsh
+        run: |
+          & $env:VS_SHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWAKEGUARD_STATIC=ON "-DQt6_DIR=$env:QT_ROOT/lib/cmake/Qt6"
+          cmake --build build --target WakeGuard --parallel 4
+
+          $report = dumpbin.exe /nologo /dependents build\WakeGuard.exe
+          $report
+          $imports = @($report.Trim() -match '^[\w.-]+\.(dll|drv)$')
+          if ($imports -notcontains 'kernel32.dll') { throw 'Could not read EXE imports' }
+          foreach ($dll in $imports) {
+            if ($dll -match '^(api|ext)-ms-win-' -and $dll -notmatch '^api-ms-win-crt-') { continue }
+            $systemFile = Join-Path ([Environment]::SystemDirectory) $dll
+            if ($dll -match '^(msvcp|vcruntime|concrt|vcomp|ucrtbase|api-ms-win-crt-)' -or
+                !(Test-Path -LiteralPath $systemFile) -or
+                (Get-Item -LiteralPath $systemFile).VersionInfo.ProductName -notlike '*Windows*') {
+              throw "Unexpected DLL dependency: $dll"
+            }
+          }
+
+      - name: Start the EXE in an empty directory
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\standalone"
+          Copy-Item build\WakeGuard.exe $dir.FullName
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_PLUGIN_PATH = $null
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
+          $app = Start-Process "$dir\WakeGuard.exe" -WorkingDirectory $dir.FullName -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "WakeGuard exited with code $($app.ExitCode)" }
+              if ($app.MainWindowTitle -like 'WakeGuard - *') { break }
+              if ([DateTime]::UtcNow -ge $deadline) { throw 'WakeGuard main window did not open' }
+            } while ($true)
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+
+      - name: Upload WakeGuard.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/WakeGuard.exe
+          archive: false
+          if-no-files-found: error
