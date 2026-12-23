@@ -35,7 +35,7 @@ jobs:
 
       - name: Restore static Qt
         id: qt
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.QT_ROOT }}
           key: qtbase-${{ env.QT_VERSION }}-msvc2022-x64-mt-release-v1
@@ -67,12 +67,20 @@ jobs:
           cmake --build . --parallel 4
           cmake --install .
 
+      - name: Cache static Qt before building WakeGuard
+        if: steps.qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.QT_ROOT }}
+          key: ${{ steps.qt.outputs.cache-primary-key }}
+
       - name: Build WakeGuard and check DLL imports
         shell: pwsh
         run: |
           & $env:VS_SHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWAKEGUARD_STATIC=ON "-DQt6_DIR=$env:QT_ROOT/lib/cmake/Qt6"
+          # Qt6BundledZLIB and other static dependencies are siblings of the Qt6 package.
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWAKEGUARD_STATIC=ON "-DCMAKE_PREFIX_PATH:PATH=$env:QT_ROOT"
           cmake --build build --target WakeGuard --parallel 4
 
           $report = dumpbin.exe /nologo /dependents build\WakeGuard.exe
